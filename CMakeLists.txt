@@ -13,6 +13,10 @@ if(SDL_SUPPORT)
   list(APPEND VCPKG_MANIFEST_FEATURES "sdl")
 endif()
 
+# Build the libretro core (libretro/README.md); needs the C++ library
+option(BUILD_LIBRETRO_CORE "Build the libretro core" OFF)
+option(BUILD_LIBRETRO_TESTS "Build the libretro core's unit test" OFF)
+
 option(BUILD_VECTOR_LIB "Build Vector Interface" OFF)
 if (BUILD_VECTOR_LIB)
   list(APPEND VCPKG_MANIFEST_FEATURES "vector")
@@ -109,6 +113,16 @@ project(ale VERSION ${ALE_DEFAULT_VERSION}
 
 # Main ALE src directory
 add_subdirectory(src/ale)
+
+if (BUILD_LIBRETRO_CORE)
+  if (NOT BUILD_CPP_LIB)
+    message(FATAL_ERROR "BUILD_LIBRETRO_CORE needs BUILD_CPP_LIB")
+  endif()
+  if (BUILD_LIBRETRO_TESTS)
+    enable_testing()
+  endif()
+  add_subdirectory(libretro)
+endif()
 
 # Only include tests in the main project
 # if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
