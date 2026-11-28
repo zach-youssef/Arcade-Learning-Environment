@@ -1,0 +1,87 @@
+name: libretro core
+
+# Builds the libretro core (libretro/README.md) on each platform and runs its unit test, which
+# needs no ROM: CI has none and never fetches any.
+on:
+  push:
+    branches: [ale-core, 'ale-core-*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-latest' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Windows builds with MinGW-w64 gcc under MSYS2, as the harness's cores workflow does.
+      - if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
+        with:
+          msystem: MINGW64
+          install: make git mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-zlib
+
+      - name: Configure
+        run: |
+          args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON_LIB=OFF -DBUILD_CPP_LIB=ON
+                -DBUILD_LIBRETRO_CORE=ON -DBUILD_LIBRETRO_TESTS=ON)
+          run=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            args+=(-G "MSYS Makefiles" -DZLIB_USE_STATIC_LIBS=ON)
+            # ALE's CMakeLists.txt picks up vcpkg from the runner's VCPKG_INSTALLATION_ROOT, and
+            # vcpkg's x64-windows zlib is a DLL: hide it, for MSYS2's static zlib, as the
+            # harness's recipe does. Elsewhere vcpkg's zlib is static and linked in.
+            run=(env -u VCPKG_ROOT -u VCPKG_INSTALLATION_ROOT)
+          fi
+          "${run[@]}" cmake -S . -B build "${args[@]}"
+
+      - name: Build
+        run: cmake --build build -j4
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Exports only the libretro entry points
+        run: |
+          case "$RUNNER_OS" in
+            macOS) lib=build/libretro/ale_libretro.dylib
+                   exports=$(nm -gU "$lib" | awk '{print $3}') ;;
+            Linux) lib=build/libretro/ale_libretro.so
+                   exports=$(nm -D --defined-only "$lib" | awk '{print $3}') ;;
+            Windows) lib=build/libretro/ale_libretro.dll
+                     # objdump -p's export table: a header line, a column-header line, then a
+                     # row per export ("\t[   0] +base[   1] 0000 retro_api_version"). Keep only
+                     # lines of that shape, so neither header can pass for an export; a parse
+                     # that keeps none fails the count below.
+                     table=$(objdump -p "$lib" | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p')
+                     echo "$table"
+                     exports=$(awk '/^[[:space:]]*\[ *[0-9]+\] +\+base\[ *[0-9]+\] +[0-9a-f]+ +[^[:space:]]+[[:space:]]*$/ {
+                                      print $NF }' <<<"$table") ;;
+          esac
+          echo "$exports"
+          others=$(grep -vE '^_?retro_' <<<"$exports" | grep -v '^$' || true)
+          if [ -n "$others" ]; then
+            echo "$lib exports more than retro_*:" $others >&2
+            exit 1
+          fi
+          [ "$(grep -cE '^_?retro_' <<<"$exports")" -ge 25 ]
+          if [ "$RUNNER_OS" = Windows ]; then
+            # MinGW's runtime and zlib are linked in: the DLL imports neither.
+            imports=$(objdump -p "$lib" | sed -n 's/^[[:space:]]*DLL Name: //p' | tr -d '\r')
+            echo "$imports"
+            if grep -iE '^(zlib1|libz|libstdc\+\+-6|libgcc_s_.*|libwinpthread-1)\.dll$' <<<"$imports"; then
+              echo "$lib imports MinGW's runtime or zlib" >&2
+              exit 1
+            fi
+          fi
