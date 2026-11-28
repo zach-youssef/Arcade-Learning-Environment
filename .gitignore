@@ -7,7 +7,6 @@ doc/examples/*Example
 *.tar.gz.b64
 *.tar.gz
 *.bin
-!tetris.bin
 
 # Auto-generated dependency files
 .deps
